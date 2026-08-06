@@ -151,7 +151,7 @@
   </div>
   
   <!-- Campos adicionais -->
-  <div class="field" id="field-percent" style="display:none;"><label>% Etanol (Gasolina)</label><input id="percent" max="100" min="0" step="0.1" type="number" value=""/></div>
+  <div class="field" id="field-percent" style="display:none;"><label>% Etanol (Gasolina) — Faixa E32: 31% a 33%</label><input id="percent" max="100" min="0" step="0.1" type="number" value=""/></div>
   <div class="field" id="field-ph" style="display:none;"><label>pH (Etanol)</label><input id="ph" max="14" min="0" step="0.1" type="number"/></div>
   
   <!-- Medidas -->
@@ -567,7 +567,7 @@ const tabelaEtanol = {
   "16.5": {"0.8155":"92.00","0.8150":"92.20","0.8145":"92.35","0.8140":"92.55","0.8135":"92.75","0.8130":"92.90","0.8125":"93.10","0.8120":"93.30","0.8115":"93.45","0.8110":"93.65","0.8105":"93.80","0.8100":"94.00","0.8095":"94.20","0.8090":"94.35","0.8085":"94.55","0.8080":"94.70","0.8075":"94.90","0.8070":"95.00"},
   "17.0": {"0.8150":"92.00","0.8145":"92.20","0.8140":"92.40","0.8135":"92.75","0.8130":"92.95","0.8120":"93.10","0.8115":"93.30","0.8110":"93.50","0.8105":"93.65","0.8100":"93.85","0.8095":"94.00","0.8090":"94.20","0.8085":"94.40","0.8080":"94.55","0.8075":"94.70","0.8070":"94.90"},
   "17.5": {"0.8145":"92.05","0.8140":"92.25","0.8135":"92.40","0.8130":"92.60","0.8125":"92.80","0.8120":"92.95","0.8115":"93.15","0.8110":"93.30","0.8105":"93.50","0.8100":"93.70","0.8095":"93.85","0.8090":"94.05","0.8085":"94.20","0.8080":"94.40","0.8075":"94.60","0.8070":"94.75","0.8065":"94.95"},
-  "18.0": {"0.8140":"92.10","0.8135":"92.25","0.8130":"92.45","0.8125":"92.65","0.8120":"92.80","0.8115":"93.00","0.8110":"93.15","0.8105":"93.35","0.8100":"93.55","0.8095":"93.70","0.8090":"93.90","0.8085":"94.05","0.8080":"94.25","0.8075":"94.40","0.8070":"94.60","0.8065":"94.80","8.8060":"94.95"},
+  "18.0": {"0.8140":"92.10","0.8135":"92.25","0.8130":"92.45","0.8125":"92.65","0.8120":"92.80","0.8115":"93.00","0.8110":"93.15","0.8105":"93.35","0.8100":"93.55","0.8095":"93.70","0.8090":"93.90","0.8085":"94.05","0.8080":"94.25","0.8075":"94.40","0.8070":"94.60","0.8065":"94.80","0.8060":"94.95"},
   "18.5": {"0.8135":"92.10","0.8130":"92.30","0.8125":"92.45","0.8120":"92.65","0.8115":"92.85","0.8110":"93.00","0.8105":"93.15","0.8100":"93.40","0.8095":"93.55","0.8090":"93.75","0.8085":"93.90","0.8080":"94.10","0.8075":"94.25","0.8070":"94.45","0.8065":"94.60","0.8060":"94.80","0.8055":"95.00"},
   "19.0": {"0.8130":"92.15","0.8125":"92.30","0.8120":"92.50","0.8115":"92.70","0.8110":"92.85","0.8105":"93.05","0.8100":"93.20","0.8095":"93.40","0.8090":"93.60","0.8085":"93.75","0.8080":"93.95","0.8075":"94.10","0.8070":"94.30","0.8065":"94.45","0.8060":"94.65","0.8055":"94.80","0.8050":"95.00"},
   "19.5": {"0.8130":"92.00","0.8125":"92.15","0.8120":"92.35","0.8115":"92.50","0.8110":"92.70","0.8105":"92.90","0.8100":"93.05","0.8095":"93.25","0.8090":"93.40","0.8085":"93.60","0.8080":"93.80","0.8075":"93.95","0.8070":"94.15","0.8065":"94.30","0.8060":"94.50","0.8055":"94.65","0.8050":"94.85","0.8045":"95.00"},
@@ -633,6 +633,21 @@ document.getElementById('btnCalcular').addEventListener('click',()=>{
   let ok = dens >= ref.min && dens <= ref.max;
   let teor = '–';
 
+  if (tipo === 'gasolina') {
+    const percent = parseFloat(document.getElementById('percent').value);
+    const minPercent = 31; // E32 (CNPE Res. 9/2025) — antes E30: 28–30%
+    const maxPercent = 33;
+
+    if (!isNaN(percent) && percent > 0) {
+      const dentroFaixaPercent = percent >= minPercent && percent <= maxPercent;
+      teor = `${percent}% v/v <span style="color:${dentroFaixaPercent ? '#10B981' : '#E53E3E'};">(${dentroFaixaPercent ? '✔ Conforme E32' : '✖ Fora da faixa E32'})</span>`;
+      ok = ok && dentroFaixaPercent;
+    } else {
+      teor = 'Teor de etanol não informado (obrigatório — teste da proveta ABNT NBR 13992)';
+      ok = false;
+    }
+  }
+
   if (tipo === 'etanol') {
     const densStr = dens.toFixed(4);
     const tempStr = temp.toFixed(1);
@@ -670,7 +685,7 @@ document.getElementById('btnCalcular').addEventListener('click',()=>{
   <div class="item"><strong>Densidade:</strong> ${dens} g/cm³</div>
   `;
 
-  if(tipo==='gasolina') infoHTML+=`<div class="item"><strong>% Etanol:</strong> ${document.getElementById('percent').value}%</div>`;
+  if(tipo==='gasolina') infoHTML+=`<div class="item"><strong>% Etanol:</strong> ${teor}</div>`;
   if(tipo==='etanol') infoHTML+=`<div class="item"><strong>pH:</strong> ${document.getElementById('ph').value}</div><div class="item"><strong>Teor:</strong> ${teor}</div>`;
   document.getElementById('dadosInfo').innerHTML=infoHTML;
   document.getElementById('dadosRef').innerHTML=`
@@ -805,7 +820,9 @@ document.getElementById('btnPDF').addEventListener('click', () => {
     doc.text(`pH do Etanol: ${phPDF}  (Faixa ANP: 6,0 – 8,0)`, 20, y); y += 6;
     doc.text(`Teor Alcoólico (Tabela ANP): ${teorPDF}`, 20, y); y += 6;
   } else if (document.getElementById('tipo').value === 'gasolina') {
-    doc.text(`% Etanol na Gasolina: ${percent}%`, 20, y); y += 6;
+    const percentNum = parseFloat(percent);
+    const percentConforme = !isNaN(percentNum) && percentNum >= 31 && percentNum <= 33;
+    doc.text(`% Etanol na Gasolina: ${percent}% (Faixa E32: 31–33%) — ${percentConforme ? 'CONFORME' : 'NÃO CONFORME'}`, 20, y); y += 6;
   }
   y += 4;
 
