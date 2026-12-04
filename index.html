@@ -114,6 +114,11 @@
     <input type="text" id="placa" placeholder="ABC-1234 ou ABC1D23" maxlength="8"/>
   </div>
 
+  <div class="field">
+    <label>Nº do Lacre do Compartimento</label>
+    <input type="text" id="lacre" placeholder="Número do lacre ANP"/>
+  </div>
+
   <!-- POSTO REVENDEDOR COM BUSCA POR CNPJ -->
   <div class="field">
     <label>CNPJ do Posto Revendedor</label>
@@ -157,7 +162,19 @@
   <!-- Medidas -->
   <div class="field"><label>Temperatura (°C)</label><input id="temp" max="40" min="15" step="0.5" type="number"/></div>
   <div class="field"><label>Densidade (g/cm³)</label><input id="dens" step="0.0001" type="number"/></div>
-  
+
+  <!-- Aspecto e cor (usados no Laudo Completo, igual ao app) -->
+  <div class="field"><label>Aspecto Visual</label>
+  <select id="aspecto">
+    <option value="">-- selecione --</option>
+    <option value="I">I - Límpido e isento de impurezas</option>
+    <option value="II">II - Límpido e com impureza</option>
+    <option value="III">III - Turvo e isento de impurezas</option>
+    <option value="IV">IV - Turvo e com impurezas</option>
+  </select>
+  </div>
+  <div class="field"><label>Cor Visual</label><input id="cor" placeholder="Ex: Incolor, Amarelo, Laranja"/></div>
+
   <button id="btnCalcular">Analisar</button>
   
   <!-- Resultado -->
@@ -171,6 +188,7 @@
   
   <button id="btnWhatsapp" style="display:none;margin-top:20px;background:#25D366;color:#fff;padding:1rem 2rem;font-size:1.2rem;">Compartilhar no WhatsApp</button> 
   <button id="btnPDF" style="width:100%; padding:0.75rem; background:#2563EB; color:#fff; border:none; border-radius:6px; font-weight:600; font-size:1rem; margin-top:1rem; cursor:pointer;">Gerar Relatório PDF</button>
+  <button id="btnRAQ" style="width:100%; padding:0.75rem; background:#003d7a; color:#fff; border:none; border-radius:6px; font-weight:600; font-size:1rem; margin-top:0.75rem; cursor:pointer;">Gerar Laudo Completo (RAQ)</button>
 </div>
 
 <!-- ABA: CADASTROS RÁPIDOS -->
@@ -838,6 +856,370 @@ document.getElementById('btnPDF').addEventListener('click', () => {
   doc.text(`Página 1 de 1 | Gerado por Sistema Rede Benedetti | ${dataHoje}`, 20, 287);
 
   doc.save(`analise_${tipo.toLowerCase()}_${nf}.pdf`);
+});
+
+// ==========================================
+// LAUDO COMPLETO (RAQ) — mesmo layout e regras do app, sem página de fotos
+// ==========================================
+
+const TEOR_GASOLINA_MIN_RAQ = 31; // E32 — mesma faixa do app (constants/anp-data.ts)
+const TEOR_GASOLINA_MAX_RAQ = 33;
+const TEOR_ETANOL_MIN_RAQ = 92.6;  // EHC, % m/m
+const TEOR_ETANOL_MAX_RAQ = 95.0;
+const ALPHA_DENSIDADE_RAQ = { gasolina: 0.00092, etanol: 0.00085, diesel: 0.00065 };
+
+// Tudo que o usuário digita passa por aqui antes de entrar no HTML do laudo.
+function escapeHtmlRAQ(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
+function corrigirDensidadeRAQ(dens, temp, tipo) {
+  const alpha = ALPHA_DENSIDADE_RAQ[tipo] ?? 0.00092;
+  return Math.round((dens + alpha * (temp - 20)) * 10000) / 10000;
+}
+
+function montarResultadoRAQ() {
+  const tipo = document.getElementById('tipo').value;
+  const temp = parseFloat(document.getElementById('temp').value);
+  const dens = parseFloat(document.getElementById('dens').value);
+  const aspectoEl = document.getElementById('aspecto');
+  const aspecto = aspectoEl.value;
+  const aspectoLabel = aspectoEl.selectedOptions[0] && aspecto ? aspectoEl.selectedOptions[0].text : '–';
+  const cor = escapeHtmlRAQ(document.getElementById('cor').value || '–');
+
+  if (!tipo || isNaN(temp) || isNaN(dens)) {
+    alert('Preencha Tipo, Temperatura e Densidade antes de gerar o laudo completo.');
+    return null;
+  }
+  const ref = densRef[tipo] ? densRef[tipo][temp] : null;
+  if (!ref) {
+    alert(`Sem referência ANP para ${temp}°C.`);
+    return null;
+  }
+
+  let conforme = true;
+  const conformidades = [];
+  const naoConformidades = [];
+  const alertas = [];
+  const densCorrigida20 = corrigirDensidadeRAQ(dens, temp, tipo);
+
+  // 1. Massa específica
+  if (dens >= ref.min && dens <= ref.max) {
+    conformidades.push(`Massa específica: ${dens} g/cm³ a ${temp} °C (corrigida a 20 °C: ${densCorrigida20} g/cm³) — Faixa ANP: ${ref.min.toFixed(4)}–${ref.max.toFixed(4)}`);
+  } else {
+    naoConformidades.push(`Massa específica FORA DA FAIXA: ${dens} g/cm³ a ${temp} °C (corrigida a 20 °C: ${densCorrigida20} g/cm³) — Faixa ANP: ${ref.min.toFixed(4)}–${ref.max.toFixed(4)}`);
+    conforme = false;
+    if (tipo === 'gasolina') {
+      alertas.push(dens < ref.min
+        ? 'Densidade ABAIXO do mínimo ANP — possível excesso de etanol hidratado (adulteração). Não receber o produto e acionar o distribuidor imediatamente.'
+        : 'Densidade ACIMA do máximo ANP — possível adulteração com solventes aromáticos (tolueno/xileno) ou mistura com diesel. Risco de danos ao motor. Não receber o produto.');
+    }
+  }
+
+  // 2. Teor (gasolina: proveta / etanol: tabela ANP)
+  let teorAlcoolicoMM = null;
+  if (tipo === 'gasolina') {
+    const percent = parseFloat(document.getElementById('percent').value);
+    alertas.push('A faixa de densidade usada acima ainda é a do E30. O teor já é avaliado como E32, mas a ANP ainda não publicou as novas faixas de massa específica. Avaliar o resultado da densidade com cautela.');
+    if (!isNaN(percent) && percent > 0) {
+      if (percent >= TEOR_GASOLINA_MIN_RAQ && percent <= TEOR_GASOLINA_MAX_RAQ) {
+        conformidades.push(`Teor de etanol (proveta): ${percent}% v/v (Faixa E32: ${TEOR_GASOLINA_MIN_RAQ}%–${TEOR_GASOLINA_MAX_RAQ}%)`);
+      } else if (percent < TEOR_GASOLINA_MIN_RAQ) {
+        naoConformidades.push(`Teor de etanol ABAIXO DO MÍNIMO: ${percent}% v/v (Mínimo E32: ${TEOR_GASOLINA_MIN_RAQ}%)`);
+        conforme = false;
+        alertas.push(`Teor de etanol de ${percent}% está abaixo do mínimo obrigatório de ${TEOR_GASOLINA_MIN_RAQ}% (E32). Possível subdosagem de etanol pelo distribuidor.`);
+      } else {
+        naoConformidades.push(`Teor de etanol ACIMA DO MÁXIMO: ${percent}% v/v (Máximo legal: ${TEOR_GASOLINA_MAX_RAQ}%)`);
+        conforme = false;
+        alertas.push(`Teor de etanol de ${percent}% excede o máximo legal de ${TEOR_GASOLINA_MAX_RAQ}%. Possível adição de etanol hidratado pelo distribuidor ou posto.`);
+      }
+    } else {
+      naoConformidades.push('Teor de etanol não informado — obrigatório para gasolina (método: proveta ABNT NBR 13992)');
+      conforme = false;
+    }
+  } else if (tipo === 'etanol') {
+    const teorValor = tabelaEtanol[temp.toFixed(1)] ? tabelaEtanol[temp.toFixed(1)][dens.toFixed(4)] : undefined;
+    if (teorValor) {
+      const teorNum = parseFloat(teorValor);
+      teorAlcoolicoMM = teorValor;
+      if (teorNum >= TEOR_ETANOL_MIN_RAQ && teorNum <= TEOR_ETANOL_MAX_RAQ) {
+        conformidades.push(`Teor alcoólico: ${teorValor}% m/m — Faixa ANP EHC: ${TEOR_ETANOL_MIN_RAQ}%–${TEOR_ETANOL_MAX_RAQ}%`);
+      } else {
+        naoConformidades.push(`Teor alcoólico FORA DA FAIXA: ${teorValor}% m/m (Faixa ANP EHC: ${TEOR_ETANOL_MIN_RAQ}%–${TEOR_ETANOL_MAX_RAQ}%)`);
+        conforme = false;
+      }
+    } else {
+      naoConformidades.push('Teor alcoólico: valor não encontrado na tabela ANP/INMETRO para essa temperatura/densidade');
+      conforme = false;
+    }
+    const ph = parseFloat(document.getElementById('ph').value);
+    if (!isNaN(ph)) {
+      if (ph >= 6.0 && ph <= 8.0) {
+        conformidades.push(`pH: ${ph} (Conforme Res. 1.075/2021)`);
+      } else {
+        naoConformidades.push(`pH FORA DA FAIXA: ${ph} (Deve ser 6,0 a 8,0)`);
+        conforme = false;
+      }
+    }
+  }
+
+  // 3. Aspecto visual — igual ao app: qualquer aspecto diferente de "I" reprova
+  if (aspecto === 'I') {
+    conformidades.push('Aspecto visual: Límpido e isento de impurezas');
+  } else if (aspecto) {
+    naoConformidades.push(`Aspecto visual: ${aspectoLabel}`);
+    conforme = false;
+  } else {
+    naoConformidades.push('Aspecto visual não informado');
+    conforme = false;
+  }
+
+  return {
+    conforme, conformidades, naoConformidades, alertas,
+    refMin: ref.min, refMax: ref.max, densCorrigida20, teorAlcoolicoMM,
+    tipo, temp, dens, aspectoLabel, cor,
+    ph: escapeHtmlRAQ(document.getElementById('ph').value),
+  };
+}
+
+function buildPdfHtmlRAQ(result) {
+  const ok = result.conforme;
+  const statusColor  = ok ? "#065f46" : "#7f1d1d";
+  const statusBg     = ok ? "#ecfdf5" : "#fef2f2";
+  const statusBorder = ok ? "#10b981" : "#ef4444";
+  const statusIcon   = ok ? "✓" : "✖";
+  const statusTitle  = ok ? "Produto Aprovado para Recebimento" : "Produto Reprovado – Não Receber";
+  const statusSub    = ok
+    ? "Todas as características analisadas estão dentro das especificações da Resolução ANP nº 9/2007."
+    : "Produto fora das especificações. Notificar a ANP em até 24 horas conforme Resolução ANP nº 9/2007.";
+
+  const tipoTexto =
+    result.tipo === "gasolina" ? `GASOLINA C COMUM (E32 — etanol anidro ${TEOR_GASOLINA_MIN_RAQ}%–${TEOR_GASOLINA_MAX_RAQ}%)` :
+    result.tipo === "etanol"   ? "ETANOL HIDRATADO COMBUSTÍVEL (EHC)" :
+    "ÓLEO DIESEL S10";
+
+  const now  = new Date().toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const hoje = new Date().toLocaleDateString("pt-BR");
+
+  const conformRows = result.conformidades.map(c => `<tr><td class="chk-icon ok-icon">✓</td><td class="chk-text ok-text">${c} — CONFORME</td></tr>`).join("");
+  const naoConformRows = result.naoConformidades.map(n => `<tr><td class="chk-icon fail-icon">✖</td><td class="chk-text fail-text">${n} — NÃO CONFORME</td></tr>`).join("");
+  const checklistSection = (conformRows || naoConformRows) ? `<table class="chk-table">${conformRows}${naoConformRows}</table>` : "";
+
+  const teorAlcoolicoRow = result.tipo === "etanol"
+    ? `<tr><td class="lbl">Teor Alcoólico (Tabela ANP)</td><td class="val">${result.teorAlcoolicoMM !== null ? `${result.teorAlcoolicoMM}% m/m — Faixa: 92,6%–95,0% m/m` : 'Densidade fora do range da tabela ANP'}</td></tr>`
+    : "";
+
+  let phRow = "";
+  if (result.tipo === "etanol" && result.ph) {
+    const phNum = parseFloat(result.ph);
+    const phOk = phNum >= 6.0 && phNum <= 8.0;
+    phRow = `<tr><td class="lbl">pH do Etanol</td><td class="val">${result.ph} — Faixa ANP: 6,0–8,0 — <span style="color:${phOk ? '#059669' : '#dc2626'};font-weight:700">${phOk ? 'CONFORME' : 'NÃO CONFORME'}</span></td></tr>`;
+  }
+
+  const alertasRows = result.alertas.map(a => `<tr><td class="lbl warn-lbl">⚠️ Alerta</td><td class="val warn-val">${a}</td></tr>`).join("");
+
+  const campo = (id) => escapeHtmlRAQ(document.getElementById(id).value || '–');
+  const nf = campo('nf'), amostra = campo('amostra'), litros = campo('litros');
+  const fornecedor = campo('fornecedor'), cnpjDistribuidor = campo('cnpjDistribuidorInput');
+  const transportador = campo('transportador'), cnpjTransportador = campo('cnpjTransportadorInput');
+  const motorista = campo('motorista'), placa = campo('placa'), lacre = campo('lacre');
+  const posto = campo('posto'), cnpjPosto = campo('cnpjPostoInput'), enderecoPosto = campo('enderecoPosto');
+  const responsavel = campo('responsavel');
+
+  return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"/>
+<title>RAQ ${nf}</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 210mm; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 9pt; color: #1a1a2e; background: #ffffff; }
+  .page { width: 210mm; min-height: 297mm; display: flex; flex-direction: column; }
+  .header { background: linear-gradient(135deg, #003d7a 0%, #005293 60%, #0070c0 100%); padding: 14px 22px 11px; color: #ffffff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .header-top { display: flex; align-items: center; gap: 14px; margin-bottom: 7px; }
+  .header-badge { width: 44px; height: 44px; background: #FFD700; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 20pt; font-weight: 900; color: #003d7a; line-height: 1; }
+  .header-text h1 { font-size: 13.5pt; font-weight: 800; letter-spacing: 0.4px; text-transform: uppercase; }
+  .header-text h2 { font-size: 8.5pt; font-weight: 400; opacity: 0.9; margin-top: 2px; }
+  .header-divider { border: none; border-top: 1px solid rgba(255,255,255,0.3); margin: 6px 0 5px; }
+  .header-meta { display: flex; justify-content: space-between; font-size: 7pt; opacity: 0.85; }
+  .status-stripe { height: 5px; background: ${statusBorder}; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .body { flex: 1; padding: 10px 18px 8px; display: flex; flex-direction: column; gap: 7px; }
+  .row { display: flex; gap: 10px; }
+  .col { flex: 1; } .col-wide { flex: 1.1; } .col-narrow { flex: 0.9; }
+  .card { border: 1px solid #cbd5e1; border-radius: 5px; overflow: hidden; }
+  .card-header { background: #003d7a; color: #ffffff; padding: 5px 10px; font-size: 7.5pt; font-weight: 700; letter-spacing: 0.3px; text-transform: uppercase; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  table.data { width: 100%; border-collapse: collapse; }
+  table.data td { padding: 5.5px 10px; font-size: 8pt; border-bottom: 1px solid #e2e8f0; vertical-align: middle; line-height: 1.3; }
+  table.data tr:last-child td { border-bottom: none; }
+  table.data td.lbl { width: 42%; font-weight: 600; color: #374151; background: #f8fafc; border-right: 1px solid #e2e8f0; }
+  table.data td.val { color: #111827; }
+  table.data td.warn-lbl { color: #92400e; background: #fffbeb; font-weight: 700; }
+  table.data td.warn-val { color: #78350f; background: #fffbeb; font-size: 7.5pt; line-height: 1.3; }
+  .conclusion { border: 2px solid ${statusBorder}; border-radius: 5px; background: ${statusBg}; padding: 11px 16px; display: flex; gap: 12px; align-items: flex-start; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .conclusion-icon { font-size: 24pt; font-weight: 900; color: ${statusColor}; line-height: 1; margin-top: 1px; }
+  .conclusion-content { flex: 1; }
+  .conclusion-title { font-size: 10.5pt; font-weight: 800; color: ${statusColor}; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 3px; }
+  .conclusion-sub { font-size: 7.5pt; color: ${statusColor}; opacity: 0.85; margin-bottom: 7px; line-height: 1.4; }
+  table.chk-table { width: 100%; border-collapse: collapse; }
+  .chk-icon { width: 16px; font-size: 8pt; padding: 2px 4px 2px 0; vertical-align: top; }
+  .chk-text { font-size: 8pt; padding: 2px 0; line-height: 1.4; }
+  .ok-icon, .ok-text { color: #065f46; }
+  .fail-icon, .fail-text { color: #7f1d1d; }
+  .signature-section { border: 1px solid #cbd5e1; border-radius: 5px; padding: 11px 20px 12px; background: #f8fafc; }
+  .signature-title { font-size: 7.5pt; font-weight: 700; color: #003d7a; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 20px; border-bottom: 1px solid #cbd5e1; padding-bottom: 5px; }
+  .signature-row { display: flex; justify-content: space-between; gap: 28px; }
+  .sig-block { flex: 1; text-align: center; }
+  .sig-line { border-top: 1.5px solid #374151; margin-bottom: 6px; }
+  .sig-label { font-size: 7.5pt; color: #4b5563; font-weight: 600; }
+  .sig-sub { font-size: 7pt; color: #9ca3af; margin-top: 2px; }
+  .obs-section { border: 1px solid #cbd5e1; border-radius: 5px; padding: 10px 14px; background: #ffffff; flex: 1; min-height: 40px; }
+  .obs-title { font-size: 7.5pt; font-weight: 700; color: #003d7a; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 6px; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
+  .obs-lines { display: flex; flex-direction: column; gap: 8px; }
+  .obs-line { border-bottom: 1px solid #e2e8f0; height: 16px; }
+  .footer { background: #003d7a; color: rgba(255,255,255,0.85); padding: 7px 18px; display: flex; justify-content: space-between; align-items: center; font-size: 7pt; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .footer strong { color: #FFD700; }
+  @media print { @page { size: A4 portrait; margin: 0; } }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="header">
+    <div class="header-top">
+      <div class="header-badge">B</div>
+      <div class="header-text">
+        <h1>Registro de Análise da Qualidade</h1>
+        <h2>Rede Benedetti – Postos Revendedores de Combustíveis</h2>
+      </div>
+    </div>
+    <hr class="header-divider"/>
+    <div class="header-meta">
+      <span>Resolução ANP nº 9/2007 (alterada) – Controle de Qualidade no Recebimento</span>
+      <span>Emitido em: ${now}</span>
+    </div>
+  </div>
+  <div class="status-stripe"></div>
+
+  <div class="body">
+    <div class="row">
+      <div class="col"><div class="card">
+        <div class="card-header">1. Identificação do Recebimento</div>
+        <table class="data">
+          <tr><td class="lbl">Nota Fiscal</td><td class="val">${nf}</td></tr>
+          <tr><td class="lbl">Data de Recebimento</td><td class="val">${hoje}</td></tr>
+          <tr><td class="lbl">Identificação da Amostra</td><td class="val">${amostra}</td></tr>
+          <tr><td class="lbl">Volume Recebido</td><td class="val">${litros} litros</td></tr>
+        </table>
+      </div></div>
+      <div class="col"><div class="card">
+        <div class="card-header">2. Distribuidor</div>
+        <table class="data">
+          <tr><td class="lbl">Razão Social</td><td class="val">${fornecedor}</td></tr>
+          <tr><td class="lbl">CNPJ</td><td class="val">${cnpjDistribuidor}</td></tr>
+          <tr><td class="lbl">Tipo de Fornecimento</td><td class="val">Distribuidor Autorizado</td></tr>
+        </table>
+      </div></div>
+    </div>
+
+    <div class="row">
+      <div class="col"><div class="card">
+        <div class="card-header">3. Transportador</div>
+        <table class="data">
+          <tr><td class="lbl">Razão Social</td><td class="val">${transportador}</td></tr>
+          <tr><td class="lbl">CNPJ</td><td class="val">${cnpjTransportador}</td></tr>
+          <tr><td class="lbl">Motorista</td><td class="val">${motorista}</td></tr>
+          <tr><td class="lbl">Placa do Caminhão-Tanque</td><td class="val">${placa}</td></tr>
+          <tr><td class="lbl">Nº do Lacre</td><td class="val">${lacre}</td></tr>
+        </table>
+      </div></div>
+      <div class="col"><div class="card">
+        <div class="card-header">4. Posto Revendedor Destinatário</div>
+        <table class="data">
+          <tr><td class="lbl">Razão Social</td><td class="val">${posto}</td></tr>
+          <tr><td class="lbl">CNPJ</td><td class="val">${cnpjPosto}</td></tr>
+          <tr><td class="lbl">Endereço</td><td class="val">${enderecoPosto}</td></tr>
+        </table>
+      </div></div>
+    </div>
+
+    <div class="row">
+      <div class="col col-wide"><div class="card">
+        <div class="card-header">5. Resultados das Análises de Qualidade</div>
+        <table class="data">
+          <tr><td class="lbl">Tipo de Produto</td><td class="val">${tipoTexto}</td></tr>
+          <tr><td class="lbl">Aspecto Visual</td><td class="val">${result.aspectoLabel}</td></tr>
+          <tr><td class="lbl">Cor Visual</td><td class="val">${result.cor}</td></tr>
+          <tr><td class="lbl">Temperatura da Amostra</td><td class="val">${result.temp} °C</td></tr>
+          <tr><td class="lbl">Densidade Observada</td><td class="val">${result.dens} g/cm³ @ ${result.temp} °C</td></tr>
+          <tr><td class="lbl">Densidade a 20 °C (ASTM D1250)</td><td class="val">${result.densCorrigida20.toFixed(4)} g/cm³</td></tr>
+          <tr><td class="lbl">Faixa de Referência ANP</td><td class="val">${result.refMin.toFixed(4)} a ${result.refMax.toFixed(4)} g/cm³</td></tr>
+          ${teorAlcoolicoRow}
+          ${phRow}
+          ${alertasRows}
+        </table>
+      </div></div>
+      <div class="col col-narrow"><div class="card">
+        <div class="card-header">6. Responsáveis pelo Recebimento</div>
+        <table class="data">
+          <tr><td class="lbl">Responsável</td><td class="val">${responsavel}</td></tr>
+          <tr><td class="lbl">Lacre do Compartimento</td><td class="val">${lacre}</td></tr>
+          <tr><td class="lbl">Data / Hora da Análise</td><td class="val">${now}</td></tr>
+          <tr><td class="lbl">Método de Análise</td><td class="val">Densímetro / Termômetro</td></tr>
+          <tr><td class="lbl">Norma Aplicada</td><td class="val">ABNT NBR 7148</td></tr>
+        </table>
+      </div></div>
+    </div>
+
+    <div class="conclusion">
+      <div class="conclusion-icon">${statusIcon}</div>
+      <div class="conclusion-content">
+        <div class="conclusion-title">${statusTitle}</div>
+        <div class="conclusion-sub">${statusSub}</div>
+        ${checklistSection}
+      </div>
+    </div>
+
+    <div class="signature-section">
+      <div class="signature-title">Declaração e Assinaturas dos Responsáveis</div>
+      <div class="signature-row">
+        <div class="sig-block"><div class="sig-line"></div><div class="sig-label">Responsável pelo Recebimento</div><div class="sig-sub">${responsavel}</div></div>
+        <div class="sig-block"><div class="sig-line"></div><div class="sig-label">Gerente / Supervisor do Posto</div><div class="sig-sub">Carimbo e Assinatura</div></div>
+        <div class="sig-block"><div class="sig-line"></div><div class="sig-label">Motorista / Transportador</div><div class="sig-sub">${motorista}</div></div>
+      </div>
+    </div>
+
+    <div class="obs-section">
+      <div class="obs-title">Observações / Ocorrências</div>
+      <div class="obs-lines"><div class="obs-line"></div><div class="obs-line"></div><div class="obs-line"></div></div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <div><strong>Rede Benedetti</strong> – Sistema de Controle de Qualidade de Combustíveis &nbsp;|&nbsp; Documento gerado eletronicamente em ${now}</div>
+    <div style="text-align:right;">Resolução ANP nº 9/2007 (alterada) &nbsp;|&nbsp; Registro de Análise da Qualidade – RAQ</div>
+  </div>
+</div>
+</body>
+</html>`;
+}
+
+document.getElementById('btnRAQ').addEventListener('click', () => {
+  const result = montarResultadoRAQ();
+  if (!result) return;
+  const janela = window.open('', '_blank');
+  if (!janela) {
+    alert('O navegador bloqueou a janela do laudo. Permita pop-ups para este site e tente novamente.');
+    return;
+  }
+  janela.document.open();
+  janela.document.write(buildPdfHtmlRAQ(result));
+  janela.document.close();
+  // Abre a impressão uma vez só (onload às vezes não dispara depois do document.write).
+  let impresso = false;
+  const imprimir = () => { if (impresso) return; impresso = true; janela.focus(); janela.print(); };
+  janela.onload = imprimir;
+  setTimeout(imprimir, 600);
 });
 
 // ==========================================
